@@ -1,0 +1,989 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>SG Plus CRM</title>
+  <style>*{margin:0;padding:0;box-sizing:border-box;}body{background:#0E1117;}</style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+
+// ─── SUPABASE CONFIG ─────────────────────────────────────────────
+const SUPA_URL = "https://tskoittmdjsaaanezehz.supabase.co";
+const SUPA_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRza29pdHRtZGpzYWFhbmV6ZWh6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODE4MTQxNTYsImV4cCI6MjA5NzM5MDE1Nn0.qQXdDSM8zDi1iGoElLqcvjCLf21HnrTAmch96vLLEfo";
+
+const supa = {
+  headers: { "Content-Type": "application/json", apikey: SUPA_KEY, Authorization: `Bearer ${SUPA_KEY}` },
+  async get(table, query = "") {
+    const r = await fetch(`${SUPA_URL}/rest/v1/${table}${query}`, { headers: this.headers });
+    return r.json();
+  },
+  async upsert(table, data) {
+    const r = await fetch(`${SUPA_URL}/rest/v1/${table}`, {
+      method: "POST",
+      headers: { ...this.headers, Prefer: "resolution=merge-duplicates" },
+      body: JSON.stringify(data),
+    });
+    return r.ok;
+  },
+  async delete(table, id) {
+    const r = await fetch(`${SUPA_URL}/rest/v1/${table}?id=eq.${id}`, {
+      method: "DELETE", headers: this.headers,
+    });
+    return r.ok;
+  },
+};
+
+// ─── DB HELPERS ──────────────────────────────────────────────────
+// Convert snake_case DB row → camelCase app object
+const rowToJob = (r) => ({
+  id: r.id, name: r.name, phone: r.phone, email: r.email,
+  address: r.address, stage: r.stage, jobType: r.job_type,
+  carrier: r.carrier, claimNum: r.claim_num,
+  contracted: Number(r.contracted) || 0,
+  supplements: Number(r.supplements) || 0,
+  collected: Number(r.collected) || 0,
+  materialCost: Number(r.material_cost) || 0,
+  laborCost: Number(r.labor_cost) || 0,
+  subCost: Number(r.sub_cost) || 0,
+  permitCost: Number(r.permit_cost) || 0,
+  disposalCost: Number(r.disposal_cost) || 0,
+  otherCost: Number(r.other_cost) || 0,
+  commissionRate: Number(r.commission_rate) ?? 8,
+  pmRate: Number(r.pm_rate) ?? 4,
+  rep: r.rep || "", pm: r.pm || "",
+  priority: r.priority || "medium",
+  notes: r.notes || "", taxable: r.taxable ?? true,
+  created: r.created_at?.slice(0, 10) || "",
+});
+
+const jobToRow = (j) => ({
+  id: j.id, name: j.name, phone: j.phone, email: j.email,
+  address: j.address, stage: j.stage, job_type: j.jobType,
+  carrier: j.carrier, claim_num: j.claimNum,
+  contracted: j.contracted, supplements: j.supplements, collected: j.collected,
+  material_cost: j.materialCost, labor_cost: j.laborCost, sub_cost: j.subCost,
+  permit_cost: j.permitCost, disposal_cost: j.disposalCost, other_cost: j.otherCost,
+  commission_rate: j.commissionRate, pm_rate: j.pmRate,
+  rep: j.rep, pm: j.pm, priority: j.priority,
+  notes: j.notes, taxable: j.taxable,
+  updated_at: new Date().toISOString(),
+});
+
+const rowToSettings = (r) => ({
+  taxRate: Number(r.tax_rate) || 8.25,
+  selfEmploymentTax: Number(r.self_employment_tax) || 15.3,
+  incomeTaxRate: Number(r.income_tax_rate) || 22,
+  defaultCommissionRate: Number(r.default_commission_rate) || 8,
+  defaultPMRate: Number(r.default_pm_rate) || 4,
+  defaultOverhead: Number(r.default_overhead) || 12,
+});
+
+const settingsToRow = (s) => ({
+  id: "company",
+  tax_rate: s.taxRate,
+  self_employment_tax: s.selfEmploymentTax,
+  income_tax_rate: s.incomeTaxRate,
+  default_commission_rate: s.defaultCommissionRate,
+  default_pm_rate: s.defaultPMRate,
+  default_overhead: s.defaultOverhead,
+});
+
+// ─── PALETTE ─────────────────────────────────────────────────────
+const C = {
+  bg: "#0E1117", surface: "#151A24", surfaceHigh: "#1C2333",
+  border: "#242D3D", gold: "#E8A020", goldSoft: "#E8A02015",
+  green: "#22C97A", greenSoft: "#22C97A12",
+  red: "#E8445A", blue: "#4A9EFF", purple: "#9B72FF",
+  orange: "#F97316", cyan: "#22D3EE",
+  slate: "#6B7A90", slateLight: "#9AAABB", white: "#EEF3FA",
+};
+
+const STAGES = [
+  { id: "new_lead",    label: "New Lead",         color: C.slate },
+  { id: "contacted",  label: "Contacted",         color: C.blue },
+  { id: "inspection", label: "Inspection",        color: "#F59E0B" },
+  { id: "estimate",   label: "Estimate Sent",     color: C.purple },
+  { id: "adjuster",   label: "Adjuster Meeting",  color: C.orange },
+  { id: "approved",   label: "Claim Approved",    color: C.green },
+  { id: "production", label: "In Production",     color: C.cyan },
+  { id: "supplement", label: "Supplement",        color: "#E879F9" },
+  { id: "completed",  label: "Completed",         color: C.gold },
+  { id: "closed_won", label: "Closed / Won",      color: C.green },
+  { id: "closed_lost","label": "Closed / Lost",   color: C.red },
+];
+
+const CARRIERS = ["State Farm","Allstate","USAA","Farmers","Liberty Mutual","Travelers","Progressive","Nationwide","Chubb","Hartford","AIG","Other / Unknown","Self-Pay / Cash"];
+const DEFAULT_JOB_TYPES = ["Hail Damage","Wind Damage","Water / Flood Damage","Fire Damage","Hurricane Damage","Structural Damage","Roofing — Residential","Roofing — Commercial","Siding Replacement","Interior Restoration","HVAC Replacement","Gutters & Fascia","Fencing","Concrete / Foundation","General Contracting","Mold Remediation","Other"];
+const DEFAULT_SETTINGS = { taxRate: 8.25, selfEmploymentTax: 15.3, incomeTaxRate: 22, defaultCommissionRate: 8, defaultPMRate: 4, defaultOverhead: 12 };
+
+// ─── FINANCIAL CALC ──────────────────────────────────────────────
+function calcJob(job, settings) {
+  const revenue = (job.contracted || 0) + (job.supplements || 0);
+  const totalCost = (job.materialCost||0)+(job.laborCost||0)+(job.subCost||0)+(job.permitCost||0)+(job.disposalCost||0)+(job.otherCost||0);
+  const overhead = revenue * ((settings.defaultOverhead || 12) / 100);
+  const commissionAmt = revenue * ((job.commissionRate ?? settings.defaultCommissionRate) / 100);
+  const pmAmt = revenue * ((job.pmRate ?? settings.defaultPMRate) / 100);
+  const totalExpenses = totalCost + overhead + commissionAmt + pmAmt;
+  const grossProfit = revenue - totalExpenses;
+  const grossMargin = revenue > 0 ? (grossProfit / revenue) * 100 : 0;
+  const taxableIncome = Math.max(0, grossProfit);
+  const selfEmpTax = taxableIncome * ((settings.selfEmploymentTax || 15.3) / 100);
+  const federalTax = taxableIncome * ((settings.incomeTaxRate || 22) / 100);
+  const salesTax = job.taxable ? revenue * ((settings.taxRate || 8.25) / 100) : 0;
+  const totalTax = selfEmpTax + federalTax + salesTax;
+  const netProfit = grossProfit - totalTax;
+  const netMargin = revenue > 0 ? (netProfit / revenue) * 100 : 0;
+  const collected = job.collected || 0;
+  const pending = revenue - collected;
+  const profitHealth = grossMargin >= 30 ? "strong" : grossMargin >= 15 ? "ok" : grossMargin >= 0 ? "thin" : "loss";
+  return { revenue, totalCost, overhead, commissionAmt, pmAmt, totalExpenses, grossProfit, grossMargin, selfEmpTax, federalTax, salesTax, totalTax, netProfit, netMargin, collected, pending, profitHealth };
+}
+
+// ─── HELPERS ─────────────────────────────────────────────────────
+const fmt$ = n => "$" + Number(n||0).toLocaleString("en-US", { minimumFractionDigits:0, maximumFractionDigits:0 });
+const fmtPct = n => Number(n||0).toFixed(1) + "%";
+const stageOf = id => STAGES.find(s => s.id === id) || STAGES[0];
+const pColor = p => ({ high: C.red, medium: C.gold, low: C.green }[p] || C.slate);
+const healthColor = h => ({ strong: C.green, ok: C.gold, thin: C.orange, loss: C.red }[h] || C.slate);
+const healthLabel = h => ({ strong: "Strong", ok: "Moderate", thin: "Thin Margin", loss: "At a Loss" }[h] || "");
+
+// ─── STYLES ──────────────────────────────────────────────────────
+const S = {
+  card: { background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, padding: 18 },
+  input: { background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 6, color: C.white, padding: "8px 12px", fontSize: 13, outline: "none", width: "100%", boxSizing: "border-box" },
+  moneyInput: { background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 6, color: C.gold, fontWeight: 700, padding: "8px 12px", fontSize: 13, outline: "none", width: "100%", boxSizing: "border-box" },
+  label: { fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 5, display: "block" },
+  btn: (v = "primary") => ({ background: v === "primary" ? C.gold : v === "danger" ? C.red : "transparent", color: v === "primary" ? "#111" : C.white, border: v === "ghost" ? `1px solid ${C.border}` : "none", borderRadius: 6, padding: "8px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer" }),
+  stageChip: id => { const s = stageOf(id); return { background: s.color + "22", color: s.color, border: `1px solid ${s.color}44`, borderRadius: 4, padding: "2px 9px", fontSize: 11, fontWeight: 600, whiteSpace: "nowrap" }; },
+  badge: color => ({ background: color + "22", color, border: `1px solid ${color}44`, borderRadius: 4, padding: "2px 9px", fontSize: 11, fontWeight: 600 }),
+  section: { fontSize: 11, fontWeight: 700, color: C.slate, textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 10, marginTop: 4 },
+};
+
+function HealthBadge({ h }) {
+  return <span style={{ ...S.badge(healthColor(h)), fontSize: 10 }}>{healthLabel(h)}</span>;
+}
+
+// ─── SYNC STATUS INDICATOR ───────────────────────────────────────
+function SyncDot({ status }) {
+  const colors = { synced: C.green, syncing: C.gold, error: C.red, loading: C.blue };
+  const labels = { synced: "Saved", syncing: "Saving...", error: "Sync Error", loading: "Loading..." };
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+      <div style={{ width: 7, height: 7, borderRadius: "50%", background: colors[status] || C.slate, boxShadow: `0 0 6px ${colors[status] || C.slate}` }} />
+      <span style={{ fontSize: 11, color: colors[status] || C.slate }}>{labels[status] || ""}</span>
+    </div>
+  );
+}
+
+// ─── FINANCIAL TICKER ────────────────────────────────────────────
+function Ticker({ jobs, settings }) {
+  const active = jobs.filter(j => j.stage !== "closed_lost");
+  const calcs = active.map(j => calcJob(j, settings));
+  const totalRev = calcs.reduce((s, c) => s + c.revenue, 0);
+  const totalNet = calcs.reduce((s, c) => s + c.netProfit, 0);
+  const totalGross = calcs.reduce((s, c) => s + c.grossProfit, 0);
+  const totalTax = calcs.reduce((s, c) => s + c.totalTax, 0);
+  const totalPend = calcs.reduce((s, c) => s + c.pending, 0);
+  const totalColl = calcs.reduce((s, c) => s + c.collected, 0);
+  const avgMargin = calcs.length ? calcs.reduce((s, c) => s + c.netMargin, 0) / calcs.length : 0;
+  const stats = [
+    { l: "Pipeline Revenue",   v: fmt$(totalRev),   c: C.gold },
+    { l: "Gross Profit",       v: fmt$(totalGross), c: C.green },
+    { l: "Est. Tax Liability", v: fmt$(totalTax),   c: "#F59E0B" },
+    { l: "Net After Tax",      v: fmt$(totalNet),   c: C.cyan },
+    { l: "Collected",          v: fmt$(totalColl),  c: C.green },
+    { l: "Pending Collection", v: fmt$(totalPend),  c: C.blue },
+    { l: "Avg Net Margin",     v: fmtPct(avgMargin),c: avgMargin > 20 ? C.green : avgMargin > 10 ? C.gold : C.red },
+    { l: "Active Jobs",        v: active.length,    c: C.white },
+  ];
+  return (
+    <div style={{ background: C.surface, borderBottom: `1px solid ${C.border}`, display: "flex", overflowX: "auto", flexShrink: 0 }}>
+      {stats.map(s => (
+        <div key={s.l} style={{ padding: "9px 22px", borderRight: `1px solid ${C.border}`, flexShrink: 0 }}>
+          <div style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 2 }}>{s.l}</div>
+          <div style={{ fontSize: 18, fontWeight: 800, color: s.c, letterSpacing: "-0.5px" }}>{s.v}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ─── AI AGENT ────────────────────────────────────────────────────
+function AIAgent({ job, calc, onClose }) {
+  const [msgs, setMsgs] = useState([
+    { role: "assistant", text: `I'm your AI financial agent for **${job.name}**.\n\n💰 Revenue: ${fmt$(calc.revenue)} | Gross: ${fmt$(calc.grossProfit)} (${fmtPct(calc.grossMargin)}) | Net: ${fmt$(calc.netProfit)} (${fmtPct(calc.netMargin)})\n\nHealth: **${healthLabel(calc.profitHealth)}** · Tax Due: ${fmt$(calc.totalTax)}\n\nWhat do you need?` }
+  ]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const bottom = useRef();
+  useEffect(() => { bottom.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs]);
+
+  const send = async (text) => {
+    const msg = text || input.trim(); if (!msg || loading) return;
+    setInput(""); setMsgs(m => [...m, { role: "user", text: msg }]); setLoading(true);
+    const system = `You are the AI financial and operations agent for SG Plus, an insurance restoration and general contracting company.
+
+JOB RECORD:
+- Client: ${job.name} | ${job.phone} | ${job.email}
+- Address: ${job.address}
+- Job Type: ${job.jobType} | Stage: ${stageOf(job.stage).label}
+- Carrier: ${job.carrier} | Claim #: ${job.claimNum || "Not filed"}
+
+FINANCIALS:
+- Revenue: ${fmt$(calc.revenue)} (Contracted: ${fmt$(job.contracted)} + Supplements: ${fmt$(job.supplements)})
+- Total Costs: ${fmt$(calc.totalCost)} | Overhead: ${fmt$(calc.overhead)}
+- Commission (${job.commissionRate}%): ${fmt$(calc.commissionAmt)} → ${job.rep}
+- PM Split (${job.pmRate}%): ${fmt$(calc.pmAmt)} → ${job.pm || "Unassigned"}
+- Gross Profit: ${fmt$(calc.grossProfit)} (${fmtPct(calc.grossMargin)}) | Health: ${healthLabel(calc.profitHealth)}
+- Self-Employment Tax: ${fmt$(calc.selfEmpTax)} | Federal: ${fmt$(calc.federalTax)} | Sales Tax: ${fmt$(calc.salesTax)}
+- Total Tax: ${fmt$(calc.totalTax)} | Net After Tax: ${fmt$(calc.netProfit)} (${fmtPct(calc.netMargin)})
+- Collected: ${fmt$(calc.collected)} | Pending: ${fmt$(calc.pending)}
+
+You can: analyze profitability, suggest margin improvements, explain tax breakdowns, draft follow-up emails, supplement justification letters, collection scripts, carrier escalation letters. Be specific with numbers. No state income tax — Texas has none.`;
+    try {
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 1000, system, messages: [{ role: "user", content: msg }] }),
+      });
+      const data = await res.json();
+      const reply = data.content?.find(b => b.type === "text")?.text || "No response.";
+      setMsgs(m => [...m, { role: "assistant", text: reply }]);
+    } catch { setMsgs(m => [...m, { role: "assistant", text: "⚠️ Agent temporarily unavailable." }]); }
+    setLoading(false);
+  };
+
+  const quickPrompts = ["Analyze profitability", "Improve this margin", "Draft follow-up email", "Supplement justification", "Collection script", "Carrier escalation letter"];
+
+  return (
+    <div style={{ position: "fixed", right: 0, top: 0, bottom: 0, width: 440, background: C.surface, borderLeft: `1px solid ${C.border}`, display: "flex", flexDirection: "column", zIndex: 300 }}>
+      <div style={{ padding: "13px 18px", borderBottom: `1px solid ${C.border}`, background: C.surfaceHigh, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div>
+          <div style={{ color: C.gold, fontWeight: 700, fontSize: 13 }}>⚡ AI Financial Agent</div>
+          <div style={{ color: C.slate, fontSize: 11, marginTop: 2 }}>{job.name} · Net: {fmt$(calc.netProfit)} ({fmtPct(calc.netMargin)})</div>
+        </div>
+        <button onClick={onClose} style={{ background: "none", border: "none", color: C.slate, cursor: "pointer", fontSize: 20 }}>✕</button>
+      </div>
+      <div style={{ flex: 1, overflow: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+        {msgs.map((m, i) => (
+          <div key={i} style={{ alignSelf: m.role === "user" ? "flex-end" : "flex-start", maxWidth: "88%" }}>
+            <div style={{ background: m.role === "user" ? C.gold : C.surfaceHigh, color: m.role === "user" ? "#111" : C.white, borderRadius: 8, padding: "10px 14px", fontSize: 13, lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{m.text}</div>
+          </div>
+        ))}
+        {loading && <div style={{ color: C.slate, fontSize: 12, fontStyle: "italic" }}>Thinking...</div>}
+        <div ref={bottom} />
+      </div>
+      <div style={{ padding: "8px 12px", borderTop: `1px solid ${C.border}`, display: "flex", gap: 6, flexWrap: "wrap" }}>
+        {quickPrompts.map(q => <button key={q} onClick={() => send(q)} style={{ background: C.surfaceHigh, border: `1px solid ${C.border}`, color: C.slateLight, borderRadius: 20, padding: "4px 10px", fontSize: 11, cursor: "pointer" }}>{q}</button>)}
+      </div>
+      <div style={{ padding: "10px 12px", borderTop: `1px solid ${C.border}`, display: "flex", gap: 8 }}>
+        <input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && send()} placeholder="Ask about this job's finances..." style={{ ...S.input, flex: 1 }} />
+        <button onClick={() => send()} style={{ ...S.btn("primary"), padding: "8px 14px" }}>↑</button>
+      </div>
+    </div>
+  );
+}
+
+// ─── FINANCIAL PANEL ─────────────────────────────────────────────
+function FinancialPanel({ job, calc, settings }) {
+  const barW = (val, total) => total > 0 ? `${Math.min(100, (val / total) * 100).toFixed(1)}%` : "0%";
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 10 }}>
+        {[{ l: "Total Revenue", v: fmt$(calc.revenue), c: C.gold }, { l: "Total Expenses", v: fmt$(calc.totalExpenses), c: C.red }, { l: "Gross Profit", v: fmt$(calc.grossProfit), c: C.green }, { l: "Net After Tax", v: fmt$(calc.netProfit), c: C.cyan }].map(f => (
+          <div key={f.l} style={{ background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 8, padding: "10px 12px" }}>
+            <div style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em" }}>{f.l}</div>
+            <div style={{ fontSize: 18, fontWeight: 800, color: f.c, marginTop: 3 }}>{f.v}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 8, padding: "12px 14px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+          <span style={{ fontSize: 12, color: C.slateLight }}>Margin Health</span>
+          <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <span style={{ fontSize: 13, color: C.green, fontWeight: 600 }}>Gross {fmtPct(calc.grossMargin)}</span>
+            <span style={{ color: C.slate }}>→</span>
+            <span style={{ fontSize: 13, color: C.cyan, fontWeight: 600 }}>Net {fmtPct(calc.netMargin)}</span>
+            <HealthBadge h={calc.profitHealth} />
+          </div>
+        </div>
+        <div style={{ height: 22, background: C.bg, borderRadius: 6, display: "flex", overflow: "hidden", gap: 1 }}>
+          {[{ l: "Costs", val: calc.totalCost, c: C.red }, { l: "Overhead", val: calc.overhead, c: C.orange }, { l: "Commission", val: calc.commissionAmt, c: C.purple }, { l: "PM", val: calc.pmAmt, c: "#E879F9" }, { l: "Tax", val: calc.totalTax, c: "#F59E0B" }, { l: "Net", val: Math.max(0, calc.netProfit), c: C.green }].map(seg => (
+            seg.val > 0 && <div key={seg.l} title={`${seg.l}: ${fmt$(seg.val)}`} style={{ width: barW(seg.val, calc.revenue), background: seg.c, minWidth: 2 }} />
+          ))}
+        </div>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+        <div style={{ background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 8, padding: "12px 14px" }}>
+          <div style={S.section}>Cost Breakdown</div>
+          {[{ l: "Materials", v: job.materialCost }, { l: "Labor", v: job.laborCost }, { l: "Subcontractors", v: job.subCost }, { l: "Permits", v: job.permitCost }, { l: "Disposal", v: job.disposalCost }, { l: "Other Direct", v: job.otherCost }, { l: `Overhead (${settings.defaultOverhead}%)`, v: calc.overhead, c: C.orange }].map(r => (
+            <div key={r.l} style={{ display: "flex", justifyContent: "space-between", padding: "5px 0", borderBottom: `1px solid ${C.border}` }}>
+              <span style={{ fontSize: 12, color: C.slate }}>{r.l}</span>
+              <span style={{ fontSize: 12, color: r.v > 0 ? (r.c || C.slateLight) : C.border, fontWeight: r.v > 0 ? 600 : 400 }}>{r.v > 0 ? fmt$(r.v) : "—"}</span>
+            </div>
+          ))}
+        </div>
+        <div style={{ background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 8, padding: "12px 14px" }}>
+          <div style={S.section}>Tax & Split Breakdown</div>
+          {[
+            { l: `Rep Commission (${job.commissionRate}%)`, v: calc.commissionAmt, c: C.blue, sub: job.rep },
+            { l: `PM Split (${job.pmRate}%)`, v: calc.pmAmt, c: C.purple, sub: job.pm || "Unassigned" },
+            { l: `Self-Employment (${settings.selfEmploymentTax}%)`, v: calc.selfEmpTax, c: C.red },
+            { l: `Federal Income (${settings.incomeTaxRate}%)`, v: calc.federalTax, c: C.red },
+            { l: `Sales Tax (${settings.taxRate}%)`, v: calc.salesTax, c: "#F59E0B" },
+          ].map(r => (
+            <div key={r.l} style={{ padding: "5px 0", borderBottom: `1px solid ${C.border}` }}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ fontSize: 12, color: C.slate }}>{r.l}</span>
+                <span style={{ fontSize: 12, color: r.v > 0 ? r.c : C.border, fontWeight: 600 }}>{r.v > 0 ? fmt$(r.v) : "—"}</span>
+              </div>
+              {r.sub && <div style={{ fontSize: 10, color: C.slate }}>→ {r.sub}</div>}
+            </div>
+          ))}
+          <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 0", marginTop: 4, background: C.greenSoft, borderRadius: 6, paddingLeft: 8, paddingRight: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: C.green }}>Net After All Taxes</span>
+            <span style={{ fontSize: 14, fontWeight: 800, color: C.green }}>{fmt$(calc.netProfit)}</span>
+          </div>
+        </div>
+      </div>
+      <div style={{ background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 8, padding: "12px 14px" }}>
+        <div style={S.section}>Collection Status</div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12 }}>
+          {[{ l: "Total Due", v: calc.revenue, c: C.gold }, { l: "Collected", v: calc.collected, c: C.green }, { l: "Outstanding", v: calc.pending, c: calc.pending > 0 ? C.blue : C.slate }].map(f => (
+            <div key={f.l}>
+              <div style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em" }}>{f.l}</div>
+              <div style={{ fontSize: 18, fontWeight: 700, color: f.c, marginTop: 3 }}>{fmt$(f.v)}</div>
+            </div>
+          ))}
+        </div>
+        {calc.revenue > 0 && <div style={{ marginTop: 10, height: 6, background: C.bg, borderRadius: 3 }}><div style={{ height: "100%", width: `${Math.min(100, (calc.collected / calc.revenue) * 100)}%`, background: C.green, borderRadius: 3 }} /></div>}
+      </div>
+    </div>
+  );
+}
+
+// ─── JOB MODAL ───────────────────────────────────────────────────
+function JobModal({ job, onClose, onSave, onAgent, jobTypes, settings, saving }) {
+  const [e, setE] = useState({ ...job });
+  const [tab, setTab] = useState("details");
+  const [addingType, setAddingType] = useState(false);
+  const [newType, setNewType] = useState("");
+  const calc = calcJob(e, settings);
+  const allTypes = [...new Set([...jobTypes, e.jobType])];
+  const fld = (k, v) => setE(prev => ({ ...prev, [k]: typeof v === "boolean" ? v : (isNaN(Number(v)) ? v : Number(v) || v) }));
+  const save = () => { onSave(e); onClose(); };
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "#000D", zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center" }} onClick={onClose}>
+      <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, width: 820, maxHeight: "92vh", overflow: "auto", padding: 26 }} onClick={ev => ev.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 16 }}>
+          <div>
+            <div style={{ fontSize: 20, fontWeight: 700 }}>{job.name}</div>
+            <div style={{ color: C.slate, fontSize: 12, marginTop: 2 }}>{job.address}</div>
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <HealthBadge h={calc.profitHealth} />
+            <button onClick={() => onAgent(calc)} style={{ ...S.btn("ghost"), color: C.gold, borderColor: C.gold + "44", background: C.goldSoft }}>⚡ AI Agent</button>
+            <button onClick={onClose} style={{ background: "none", border: "none", color: C.slate, cursor: "pointer", fontSize: 20 }}>✕</button>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
+          {[{ l: "Revenue", v: fmt$(calc.revenue), c: C.gold }, { l: "Net Profit", v: fmt$(calc.netProfit), c: calc.netProfit >= 0 ? C.green : C.red }, { l: "Net Margin", v: fmtPct(calc.netMargin), c: calc.netMargin >= 20 ? C.green : calc.netMargin >= 10 ? C.gold : C.red }, { l: "Tax Due", v: fmt$(calc.totalTax), c: "#F59E0B" }, { l: "Pending", v: fmt$(calc.pending), c: calc.pending > 0 ? C.blue : C.slate }].map(f => (
+            <div key={f.l} style={{ background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 7, padding: "7px 14px" }}>
+              <div style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em" }}>{f.l}</div>
+              <div style={{ fontSize: 15, fontWeight: 700, color: f.c }}>{f.v}</div>
+            </div>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: 2, marginBottom: 18, borderBottom: `1px solid ${C.border}` }}>
+          {["details", "financials", "costs", "splits"].map(t => (
+            <button key={t} onClick={() => setTab(t)} style={{ background: "none", border: "none", color: tab === t ? C.gold : C.slate, fontWeight: tab === t ? 700 : 400, fontSize: 13, cursor: "pointer", padding: "8px 14px", borderBottom: tab === t ? `2px solid ${C.gold}` : "2px solid transparent", textTransform: "capitalize" }}>{t}</button>
+          ))}
+        </div>
+
+        {tab === "details" && (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+            {[{ l: "Client Name", k: "name" }, { l: "Phone", k: "phone" }, { l: "Email", k: "email" }, { l: "Property Address", k: "address" }, { l: "Claim Number", k: "claimNum" }, { l: "Assigned Rep", k: "rep" }, { l: "Project Manager", k: "pm" }].map(({ l, k }) => (
+              <div key={k}><label style={S.label}>{l}</label><input style={S.input} value={e[k] || ""} onChange={ev => fld(k, ev.target.value)} /></div>
+            ))}
+            <div>
+              <label style={S.label}>Job Type</label>
+              {!addingType ? (
+                <div style={{ display: "flex", gap: 6 }}>
+                  <select style={{ ...S.input, flex: 1 }} value={e.jobType} onChange={ev => fld("jobType", ev.target.value)}>{allTypes.map(t => <option key={t}>{t}</option>)}</select>
+                  <button onClick={() => setAddingType(true)} style={{ ...S.btn("ghost"), padding: "8px 12px" }}>+</button>
+                </div>
+              ) : (
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input autoFocus style={{ ...S.input, flex: 1 }} placeholder="New job type..." value={newType} onChange={ev => setNewType(ev.target.value)} onKeyDown={ev => { if (ev.key === "Enter" && newType.trim()) { fld("jobType", newType.trim()); setAddingType(false); setNewType(""); } }} />
+                  <button onClick={() => { if (newType.trim()) { fld("jobType", newType.trim()); setAddingType(false); setNewType(""); } }} style={{ ...S.btn("primary"), padding: "8px 12px" }}>✓</button>
+                  <button onClick={() => setAddingType(false)} style={{ ...S.btn("ghost"), padding: "8px 12px" }}>✕</button>
+                </div>
+              )}
+            </div>
+            <div><label style={S.label}>Insurance Carrier</label><select style={S.input} value={e.carrier} onChange={ev => fld("carrier", ev.target.value)}>{CARRIERS.map(c => <option key={c}>{c}</option>)}</select></div>
+            <div><label style={S.label}>Pipeline Stage</label><select style={S.input} value={e.stage} onChange={ev => fld("stage", ev.target.value)}>{STAGES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}</select></div>
+            <div><label style={S.label}>Priority</label><select style={S.input} value={e.priority} onChange={ev => fld("priority", ev.target.value)}>{["high", "medium", "low"].map(p => <option key={p}>{p}</option>)}</select></div>
+            <div><label style={S.label}>Sales Tax Applicable?</label><select style={S.input} value={e.taxable ? "yes" : "no"} onChange={ev => setE(p => ({ ...p, taxable: ev.target.value === "yes" }))}><option value="yes">Yes</option><option value="no">No (Commercial / Exempt)</option></select></div>
+            <div style={{ gridColumn: "1/-1" }}><label style={S.label}>Notes</label><textarea style={{ ...S.input, minHeight: 70, resize: "vertical" }} value={e.notes || ""} onChange={ev => fld("notes", ev.target.value)} /></div>
+          </div>
+        )}
+        {tab === "financials" && <FinancialPanel job={e} calc={calc} settings={settings} />}
+        {tab === "costs" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div style={{ background: C.goldSoft, border: `1px solid ${C.gold}44`, borderRadius: 8, padding: "10px 14px", fontSize: 12, color: C.gold }}>💡 Enter actual costs — profit, tax, and splits update instantly.</div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+              {[{ l: "Contracted Amount ($)", k: "contracted" }, { l: "Supplements ($)", k: "supplements" }, { l: "Amount Collected ($)", k: "collected" }, { l: "Material Cost ($)", k: "materialCost" }, { l: "Labor Cost ($)", k: "laborCost" }, { l: "Subcontractor Cost ($)", k: "subCost" }, { l: "Permit Fees ($)", k: "permitCost" }, { l: "Disposal / Dump ($)", k: "disposalCost" }, { l: "Other Direct Costs ($)", k: "otherCost" }].map(({ l, k }) => (
+                <div key={k}><label style={S.label}>{l}</label><input style={S.moneyInput} type="number" value={e[k] || ""} placeholder="0" onChange={ev => fld(k, ev.target.value)} /></div>
+              ))}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 10 }}>
+              {[{ l: "Total Direct Cost", v: fmt$(calc.totalCost), c: C.red }, { l: "Overhead", v: fmt$(calc.overhead), c: C.orange }, { l: "Total Expenses", v: fmt$(calc.totalExpenses), c: C.red }, { l: "Gross Profit", v: fmt$(calc.grossProfit), c: C.green }].map(f => (
+                <div key={f.l} style={{ background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 8, padding: "10px 12px" }}>
+                  <div style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em" }}>{f.l}</div>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: f.c, marginTop: 3 }}>{f.v}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {tab === "splits" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+              <div><label style={S.label}>Rep Commission Rate (%)</label><input style={S.moneyInput} type="number" value={e.commissionRate ?? settings.defaultCommissionRate} onChange={ev => fld("commissionRate", ev.target.value)} /><div style={{ fontSize: 11, color: C.blue, marginTop: 4 }}>→ {fmt$(calc.commissionAmt)} to {e.rep || "rep"}</div></div>
+              <div><label style={S.label}>PM Split Rate (%)</label><input style={S.moneyInput} type="number" value={e.pmRate ?? settings.defaultPMRate} onChange={ev => fld("pmRate", ev.target.value)} /><div style={{ fontSize: 11, color: C.purple, marginTop: 4 }}>→ {fmt$(calc.pmAmt)} to {e.pm || "PM"}</div></div>
+            </div>
+            <div style={{ background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 8, padding: 14 }}>
+              <div style={S.section}>Profit Waterfall</div>
+              {[{ l: "Revenue", v: calc.revenue, c: C.gold, bold: false }, { l: "Direct Costs", v: calc.totalCost, c: C.red, sign: "−" }, { l: "Overhead", v: calc.overhead, c: C.orange, sign: "−" }, { l: "Rep Commission", v: calc.commissionAmt, c: C.blue, sign: "−" }, { l: "PM Split", v: calc.pmAmt, c: C.purple, sign: "−" }, { l: "Gross Profit", v: calc.grossProfit, c: C.green, sign: "=", bold: true }, { l: "Total Tax", v: calc.totalTax, c: "#F59E0B", sign: "−" }, { l: "Net Profit", v: calc.netProfit, c: C.cyan, sign: "=", bold: true }].map((r, i) => (
+                <div key={r.l} style={{ display: "flex", justifyContent: "space-between", padding: "7px 0", borderBottom: `1px solid ${C.border}`, background: r.bold ? C.bg : "transparent", borderRadius: r.bold ? 6 : 0, paddingLeft: r.bold ? 8 : 0, paddingRight: r.bold ? 8 : 0 }}>
+                  <span style={{ fontSize: 12, color: r.bold ? C.white : C.slate, fontWeight: r.bold ? 700 : 400 }}>{r.sign} {r.l}</span>
+                  <span style={{ fontSize: 13, fontWeight: r.bold ? 800 : 600, color: r.c }}>{r.v < 0 ? "(" + fmt$(Math.abs(r.v)) + ")" : fmt$(r.v)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 10, marginTop: 20, alignItems: "center" }}>
+          <button onClick={save} style={S.btn("primary")} disabled={saving}>{saving ? "Saving..." : "Save Changes"}</button>
+          <button onClick={onClose} style={S.btn("ghost")}>Cancel</button>
+          {saving && <SyncDot status="syncing" />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── ADD JOB MODAL ───────────────────────────────────────────────
+function AddJobModal({ onAdd, onClose, jobTypes, settings, saving }) {
+  const blank = { name: "", phone: "", email: "", address: "", stage: "new_lead", jobType: "Hail Damage", carrier: "State Farm", claimNum: "", contracted: 0, supplements: 0, collected: 0, materialCost: 0, laborCost: 0, subCost: 0, permitCost: 0, disposalCost: 0, otherCost: 0, commissionRate: settings.defaultCommissionRate, pmRate: settings.defaultPMRate, rep: "", pm: "", notes: "", priority: "medium", taxable: true };
+  const [f, setF] = useState(blank);
+  const [tab, setTab] = useState("details");
+  const [addingType, setAddingType] = useState(false);
+  const [newType, setNewType] = useState("");
+  const calc = calcJob(f, settings);
+  const allTypes = [...new Set([...jobTypes, f.jobType])];
+  const fld = (k, v) => setF(prev => ({ ...prev, [k]: typeof v === "boolean" ? v : (isNaN(Number(v)) ? v : Number(v) || v) }));
+
+  const submit = () => {
+    if (!f.name.trim()) return;
+    onAdd({ ...f, id: "j" + Date.now(), created: new Date().toISOString().slice(0, 10) });
+    onClose();
+  };
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "#000D", zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center" }} onClick={onClose}>
+      <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, width: 820, maxHeight: "92vh", overflow: "auto", padding: 26 }} onClick={ev => ev.stopPropagation()}>
+        <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 16 }}>Add New Job</div>
+        {f.contracted > 0 && (
+          <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap", alignItems: "center" }}>
+            {[{ l: "Revenue", v: fmt$(calc.revenue), c: C.gold }, { l: "Est. Net", v: fmt$(calc.netProfit), c: calc.netProfit >= 0 ? C.green : C.red }, { l: "Net Margin", v: fmtPct(calc.netMargin), c: calc.netMargin >= 20 ? C.green : calc.netMargin >= 10 ? C.gold : C.red }, { l: "Est. Tax", v: fmt$(calc.totalTax), c: "#F59E0B" }].map(x => (
+              <div key={x.l} style={{ background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 7, padding: "6px 14px" }}>
+                <div style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em" }}>{x.l}</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: x.c }}>{x.v}</div>
+              </div>
+            ))}
+            <HealthBadge h={calc.profitHealth} />
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 2, marginBottom: 16, borderBottom: `1px solid ${C.border}` }}>
+          {["details", "costs", "splits"].map(t => (
+            <button key={t} onClick={() => setTab(t)} style={{ background: "none", border: "none", color: tab === t ? C.gold : C.slate, fontWeight: tab === t ? 700 : 400, fontSize: 13, cursor: "pointer", padding: "8px 14px", borderBottom: tab === t ? `2px solid ${C.gold}` : "2px solid transparent", textTransform: "capitalize" }}>{t}</button>
+          ))}
+        </div>
+
+        {tab === "details" && (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+            {[{ l: "Client Name *", k: "name" }, { l: "Phone", k: "phone" }, { l: "Email", k: "email" }, { l: "Property Address", k: "address" }, { l: "Claim Number", k: "claimNum" }, { l: "Assigned Rep", k: "rep" }, { l: "Project Manager", k: "pm" }].map(({ l, k }) => (
+              <div key={k}><label style={S.label}>{l}</label><input style={S.input} value={f[k] || ""} onChange={ev => fld(k, ev.target.value)} /></div>
+            ))}
+            <div>
+              <label style={S.label}>Job Type</label>
+              {!addingType ? (
+                <div style={{ display: "flex", gap: 6 }}>
+                  <select style={{ ...S.input, flex: 1 }} value={f.jobType} onChange={ev => fld("jobType", ev.target.value)}>{allTypes.map(t => <option key={t}>{t}</option>)}</select>
+                  <button onClick={() => setAddingType(true)} style={{ ...S.btn("ghost"), padding: "8px 12px" }}>+</button>
+                </div>
+              ) : (
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input autoFocus style={{ ...S.input, flex: 1 }} placeholder="New type..." value={newType} onChange={ev => setNewType(ev.target.value)} onKeyDown={ev => { if (ev.key === "Enter" && newType.trim()) { fld("jobType", newType.trim()); setAddingType(false); setNewType(""); } }} />
+                  <button onClick={() => { if (newType.trim()) { fld("jobType", newType.trim()); setAddingType(false); setNewType(""); } }} style={{ ...S.btn("primary"), padding: "8px 12px" }}>✓</button>
+                  <button onClick={() => setAddingType(false)} style={{ ...S.btn("ghost"), padding: "8px 12px" }}>✕</button>
+                </div>
+              )}
+            </div>
+            <div><label style={S.label}>Insurance Carrier</label><select style={S.input} value={f.carrier} onChange={ev => fld("carrier", ev.target.value)}>{CARRIERS.map(c => <option key={c}>{c}</option>)}</select></div>
+            <div><label style={S.label}>Pipeline Stage</label><select style={S.input} value={f.stage} onChange={ev => fld("stage", ev.target.value)}>{STAGES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}</select></div>
+            <div><label style={S.label}>Priority</label><select style={S.input} value={f.priority} onChange={ev => fld("priority", ev.target.value)}>{["high", "medium", "low"].map(p => <option key={p}>{p}</option>)}</select></div>
+            <div><label style={S.label}>Sales Tax Applicable?</label><select style={S.input} value={f.taxable ? "yes" : "no"} onChange={ev => setF(p => ({ ...p, taxable: ev.target.value === "yes" }))}><option value="yes">Yes</option><option value="no">No (Commercial / Exempt)</option></select></div>
+            <div style={{ gridColumn: "1/-1" }}><label style={S.label}>Notes</label><textarea style={{ ...S.input, minHeight: 60, resize: "vertical" }} value={f.notes} onChange={ev => fld("notes", ev.target.value)} /></div>
+          </div>
+        )}
+        {tab === "costs" && (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+            {[{ l: "Contracted ($)", k: "contracted" }, { l: "Supplements ($)", k: "supplements" }, { l: "Collected ($)", k: "collected" }, { l: "Material Cost ($)", k: "materialCost" }, { l: "Labor Cost ($)", k: "laborCost" }, { l: "Subcontractor ($)", k: "subCost" }, { l: "Permit Fees ($)", k: "permitCost" }, { l: "Disposal ($)", k: "disposalCost" }, { l: "Other Costs ($)", k: "otherCost" }].map(({ l, k }) => (
+              <div key={k}><label style={S.label}>{l}</label><input style={S.moneyInput} type="number" value={f[k] || ""} placeholder="0" onChange={ev => fld(k, ev.target.value)} /></div>
+            ))}
+          </div>
+        )}
+        {tab === "splits" && (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+            <div><label style={S.label}>Rep Commission Rate (%)</label><input style={S.moneyInput} type="number" value={f.commissionRate} onChange={ev => fld("commissionRate", ev.target.value)} /><div style={{ fontSize: 11, color: C.blue, marginTop: 3 }}>→ {fmt$(calc.commissionAmt)} to {f.rep || "rep"}</div></div>
+            <div><label style={S.label}>PM Split Rate (%)</label><input style={S.moneyInput} type="number" value={f.pmRate} onChange={ev => fld("pmRate", ev.target.value)} /><div style={{ fontSize: 11, color: C.purple, marginTop: 3 }}>→ {fmt$(calc.pmAmt)} to {f.pm || "PM"}</div></div>
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 10, marginTop: 20, alignItems: "center" }}>
+          <button onClick={submit} style={S.btn("primary")} disabled={saving}>{saving ? "Saving..." : "Add Job"}</button>
+          <button onClick={onClose} style={S.btn("ghost")}>Cancel</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── SETTINGS MODAL ──────────────────────────────────────────────
+function SettingsModal({ settings, onSave, onClose, saving }) {
+  const [s, setS] = useState({ ...settings });
+  const fld = (k, v) => setS(prev => ({ ...prev, [k]: Number(v) || 0 }));
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "#000D", zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center" }} onClick={onClose}>
+      <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, width: 540, padding: 26 }} onClick={ev => ev.stopPropagation()}>
+        <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 16 }}>⚙️ Company Financial Settings</div>
+        <div style={{ background: C.goldSoft, border: `1px solid ${C.gold}44`, borderRadius: 8, padding: "10px 14px", fontSize: 12, color: C.gold, marginBottom: 16 }}>
+          These defaults drive all automatic profit, tax, and split calculations. Saved to Supabase — applies to all users instantly.
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+          {[
+            { l: "Sales Tax Rate (%)", k: "taxRate", note: "TX default 8.25%" },
+            { l: "Self-Employment Tax (%)", k: "selfEmploymentTax", note: "Typically 15.3%" },
+            { l: "Federal Income Tax Rate (%)", k: "incomeTaxRate", note: "Your bracket (22%, 24%...)" },
+            { l: "Default Rep Commission (%)", k: "defaultCommissionRate", note: "% of revenue to rep" },
+            { l: "Default PM Split (%)", k: "defaultPMRate", note: "% of revenue to PM" },
+            { l: "Default Overhead (%)", k: "defaultOverhead", note: "Applied to every job" },
+          ].map(({ l, k, note }) => (
+            <div key={k}>
+              <label style={S.label}>{l}</label>
+              <input style={S.moneyInput} type="number" step="0.1" value={s[k]} onChange={ev => fld(k, ev.target.value)} />
+              <div style={{ fontSize: 10, color: C.slate, marginTop: 3 }}>{note}</div>
+            </div>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: 10, marginTop: 20, alignItems: "center" }}>
+          <button onClick={() => { onSave(s); onClose(); }} style={S.btn("primary")} disabled={saving}>{saving ? "Saving..." : "Save Settings"}</button>
+          <button onClick={onClose} style={S.btn("ghost")}>Cancel</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── DASHBOARD ───────────────────────────────────────────────────
+function DashboardView({ jobs, settings, onJobClick }) {
+  const active = jobs.filter(j => j.stage !== "closed_lost");
+  const calcs = active.map(j => calcJob(j, settings));
+  const totalRev = calcs.reduce((s, c) => s + c.revenue, 0);
+  const totalNet = calcs.reduce((s, c) => s + c.netProfit, 0);
+  const totalTax = calcs.reduce((s, c) => s + c.totalTax, 0);
+  const totalGross = calcs.reduce((s, c) => s + c.grossProfit, 0);
+  const reps = [...new Set(jobs.map(j => j.rep).filter(r => r && r !== "Unassigned"))];
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 14 }}>
+        {[{ l: "Total Revenue", v: fmt$(totalRev), c: C.gold, sub: `${active.length} active jobs` }, { l: "Gross Profit", v: fmt$(totalGross), c: C.green, sub: fmtPct(totalRev ? totalGross / totalRev * 100 : 0) + " margin" }, { l: "Est. Tax Liability", v: fmt$(totalTax), c: "#F59E0B", sub: "Set aside now" }, { l: "Net After Tax", v: fmt$(totalNet), c: C.cyan, sub: fmtPct(totalRev ? totalNet / totalRev * 100 : 0) + " net margin" }].map(s => (
+          <div key={s.l} style={{ ...S.card, borderTop: `3px solid ${s.c}` }}>
+            <div style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.07em" }}>{s.l}</div>
+            <div style={{ fontSize: 26, fontWeight: 800, color: s.c, marginTop: 4, letterSpacing: "-1px" }}>{s.v}</div>
+            <div style={{ fontSize: 11, color: C.slate, marginTop: 3 }}>{s.sub}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 14 }}>
+        <div style={S.card}>
+          <div style={{ fontWeight: 600, marginBottom: 14 }}>Pipeline by Stage</div>
+          {STAGES.filter(s => s.id !== "closed_lost").map(stage => {
+            const sj = jobs.filter(j => j.stage === stage.id);
+            const sc = sj.map(j => calcJob(j, settings));
+            const rev = sc.reduce((s, c) => s + c.revenue, 0);
+            const avgM = sc.length ? sc.reduce((s, c) => s + c.netMargin, 0) / sc.length : 0;
+            const maxRev = Math.max(...STAGES.map(s2 => jobs.filter(j => j.stage === s2.id).reduce((a, j) => a + calcJob(j, settings).revenue, 0)), 1);
+            return (
+              <div key={stage.id} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+                <div style={{ width: 2, height: 28, background: stage.color, borderRadius: 1, flexShrink: 0 }} />
+                <div style={{ width: 120, fontSize: 12, color: C.slateLight, flexShrink: 0 }}>{stage.label}</div>
+                <div style={{ flex: 1, height: 6, background: C.surfaceHigh, borderRadius: 3 }}><div style={{ height: "100%", width: `${(rev / maxRev) * 100}%`, background: stage.color, borderRadius: 3, minWidth: sj.length ? 2 : 0 }} /></div>
+                <div style={{ fontSize: 11, color: C.slate, width: 20, textAlign: "right", flexShrink: 0 }}>{sj.length}</div>
+                <div style={{ fontSize: 12, color: C.gold, fontWeight: 600, width: 80, textAlign: "right", flexShrink: 0 }}>{rev > 0 ? fmt$(rev) : "—"}</div>
+                <div style={{ fontSize: 11, width: 52, textAlign: "right", flexShrink: 0, color: avgM >= 20 ? C.green : avgM >= 10 ? C.gold : avgM > 0 ? C.orange : C.slate }}>{sj.length ? fmtPct(avgM) : "—"}</div>
+              </div>
+            );
+          })}
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div style={{ ...S.card, borderLeft: `3px solid #F59E0B` }}>
+            <div style={{ fontWeight: 600, marginBottom: 10, color: "#F59E0B" }}>🧾 Tax Reserve</div>
+            {[{ l: "Self-Employment", v: calcs.reduce((s, c) => s + c.selfEmpTax, 0), c: C.red }, { l: "Federal Income", v: calcs.reduce((s, c) => s + c.federalTax, 0), c: C.red }, { l: "Sales Tax", v: calcs.reduce((s, c) => s + c.salesTax, 0), c: "#F59E0B" }, { l: "Total Set Aside", v: totalTax, c: "#F59E0B" }].map(r => (
+              <div key={r.l} style={{ display: "flex", justifyContent: "space-between", padding: "5px 0", borderBottom: `1px solid ${C.border}` }}>
+                <span style={{ fontSize: 12, color: C.slate }}>{r.l}</span>
+                <span style={{ fontSize: 13, fontWeight: 700, color: r.c }}>{fmt$(r.v)}</span>
+              </div>
+            ))}
+          </div>
+          <div style={S.card}>
+            <div style={{ fontWeight: 600, marginBottom: 10 }}>💰 Collections</div>
+            {[{ l: "Collected", v: calcs.reduce((s, c) => s + c.collected, 0), c: C.green }, { l: "Outstanding", v: calcs.reduce((s, c) => s + c.pending, 0), c: C.blue }].map(r => (
+              <div key={r.l} style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: `1px solid ${C.border}` }}>
+                <span style={{ fontSize: 12, color: C.slate }}>{r.l}</span>
+                <span style={{ fontSize: 14, fontWeight: 700, color: r.c }}>{fmt$(r.v)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+      {reps.length > 0 && (
+        <div style={S.card}>
+          <div style={{ fontWeight: 600, marginBottom: 14 }}>Rep Financial Performance</div>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr style={{ borderBottom: `1px solid ${C.border}` }}>{["Rep", "Jobs", "Revenue", "Gross Profit", "Net Profit", "Commission", "Avg Net Margin"].map(h => <th key={h} style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em", textAlign: "left", padding: "7px 10px", fontWeight: 500 }}>{h}</th>)}</tr></thead>
+            <tbody>
+              {reps.map(rep => {
+                const rj = jobs.filter(j => j.rep === rep); const rc = rj.map(j => calcJob(j, settings));
+                const rv = rc.reduce((s, c) => s + c.revenue, 0); const rg = rc.reduce((s, c) => s + c.grossProfit, 0);
+                const rn = rc.reduce((s, c) => s + c.netProfit, 0); const rcom = rc.reduce((s, c) => s + c.commissionAmt, 0);
+                const rm = rc.length ? rc.reduce((s, c) => s + c.netMargin, 0) / rc.length : 0;
+                return (
+                  <tr key={rep} style={{ borderBottom: `1px solid ${C.border}20` }}>
+                    <td style={{ padding: "10px 10px", fontWeight: 600 }}>{rep}</td>
+                    <td style={{ padding: "10px 10px", color: C.slateLight }}>{rj.length}</td>
+                    <td style={{ padding: "10px 10px", color: C.gold, fontWeight: 700 }}>{fmt$(rv)}</td>
+                    <td style={{ padding: "10px 10px", color: C.green, fontWeight: 600 }}>{fmt$(rg)}</td>
+                    <td style={{ padding: "10px 10px", color: rn >= 0 ? C.cyan : C.red, fontWeight: 600 }}>{fmt$(rn)}</td>
+                    <td style={{ padding: "10px 10px", color: C.blue, fontWeight: 600 }}>{fmt$(rcom)}</td>
+                    <td style={{ padding: "10px 10px" }}><span style={S.badge(rm >= 20 ? C.green : rm >= 10 ? C.gold : C.red)}>{fmtPct(rm)}</span></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── JOBS VIEW ───────────────────────────────────────────────────
+function JobsView({ jobs, settings, onJobClick, onAdd }) {
+  const [search, setSearch] = useState(""); const [stageF, setStageF] = useState("all"); const [repF, setRepF] = useState("all"); const [sortBy, setSortBy] = useState("revenue");
+  const reps = ["all", ...new Set(jobs.map(j => j.rep).filter(Boolean))];
+  const filtered = jobs.filter(j => { const q = search.toLowerCase(); return (!search || j.name.toLowerCase().includes(q) || (j.address || "").toLowerCase().includes(q) || (j.claimNum || "").toLowerCase().includes(q) || (j.jobType || "").toLowerCase().includes(q)) && (stageF === "all" || j.stage === stageF) && (repF === "all" || j.rep === repF); }).sort((a, b) => { const ca = calcJob(a, settings), cb = calcJob(b, settings); if (sortBy === "revenue") return cb.revenue - ca.revenue; if (sortBy === "net") return cb.netProfit - ca.netProfit; if (sortBy === "margin") return cb.netMargin - ca.netMargin; if (sortBy === "pending") return cb.pending - ca.pending; return (a.name || "").localeCompare(b.name || ""); });
+  const fCalcs = filtered.map(j => calcJob(j, settings));
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search name, address, claim #, job type..." style={{ ...S.input, maxWidth: 300 }} />
+        <select style={{ ...S.input, width: "auto" }} value={stageF} onChange={e => setStageF(e.target.value)}><option value="all">All Stages</option>{STAGES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}</select>
+        <select style={{ ...S.input, width: "auto" }} value={repF} onChange={e => setRepF(e.target.value)}>{reps.map(r => <option key={r}>{r === "all" ? "All Reps" : r}</option>)}</select>
+        <select style={{ ...S.input, width: "auto" }} value={sortBy} onChange={e => setSortBy(e.target.value)}><option value="revenue">Sort: Revenue ↓</option><option value="net">Sort: Net Profit ↓</option><option value="margin">Sort: Net Margin ↓</option><option value="pending">Sort: Pending ↓</option><option value="name">Sort: Name A–Z</option></select>
+        <button onClick={onAdd} style={{ ...S.btn("primary"), marginLeft: "auto", whiteSpace: "nowrap" }}>+ New Job</button>
+      </div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {[{ l: "Showing", v: `${filtered.length} jobs`, c: C.white }, { l: "Revenue", v: fmt$(fCalcs.reduce((s, c) => s + c.revenue, 0)), c: C.gold }, { l: "Gross", v: fmt$(fCalcs.reduce((s, c) => s + c.grossProfit, 0)), c: C.green }, { l: "Net", v: fmt$(fCalcs.reduce((s, c) => s + c.netProfit, 0)), c: C.cyan }, { l: "Tax", v: fmt$(fCalcs.reduce((s, c) => s + c.totalTax, 0)), c: "#F59E0B" }, { l: "Pending", v: fmt$(fCalcs.reduce((s, c) => s + c.pending, 0)), c: C.blue }].map(s => (
+          <div key={s.l} style={{ background: C.surfaceHigh, border: `1px solid ${C.border}`, borderRadius: 7, padding: "6px 14px" }}><span style={{ fontSize: 11, color: C.slate }}>{s.l}: </span><span style={{ fontSize: 13, fontWeight: 700, color: s.c }}>{s.v}</span></div>
+        ))}
+      </div>
+      <div style={S.card}>
+        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <thead><tr style={{ borderBottom: `1px solid ${C.border}` }}>{["Client", "Job Type", "Stage", "Revenue", "Gross", "Net Profit", "Net Margin", "Tax Due", "Pending", "Rep", "Health"].map(h => <th key={h} style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em", textAlign: "left", padding: "8px 10px", fontWeight: 500 }}>{h}</th>)}</tr></thead>
+          <tbody>
+            {filtered.map(j => { const c = calcJob(j, settings); return (
+              <tr key={j.id} onClick={() => onJobClick(j)} style={{ borderBottom: `1px solid ${C.border}15`, cursor: "pointer" }} onMouseEnter={e => e.currentTarget.style.background = C.surfaceHigh} onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
+                <td style={{ padding: "10px 10px" }}><div style={{ fontWeight: 600, fontSize: 13 }}>{j.name}</div><div style={{ color: C.slate, fontSize: 10, marginTop: 1 }}>{(j.address || "").split(",")[0]}</div></td>
+                <td style={{ padding: "10px 10px", fontSize: 12, color: C.slateLight }}>{j.jobType}</td>
+                <td style={{ padding: "10px 10px" }}><span style={S.stageChip(j.stage)}>{stageOf(j.stage).label}</span></td>
+                <td style={{ padding: "10px 10px", color: C.gold, fontWeight: 700, fontSize: 13 }}>{fmt$(c.revenue)}</td>
+                <td style={{ padding: "10px 10px", color: C.green, fontWeight: 600, fontSize: 13 }}>{fmt$(c.grossProfit)}</td>
+                <td style={{ padding: "10px 10px", color: c.netProfit >= 0 ? C.cyan : C.red, fontWeight: 700, fontSize: 13 }}>{fmt$(c.netProfit)}</td>
+                <td style={{ padding: "10px 10px" }}><span style={{ color: c.netMargin >= 20 ? C.green : c.netMargin >= 10 ? C.gold : C.red, fontWeight: 700, fontSize: 13 }}>{fmtPct(c.netMargin)}</span></td>
+                <td style={{ padding: "10px 10px", color: "#F59E0B", fontWeight: 600, fontSize: 13 }}>{fmt$(c.totalTax)}</td>
+                <td style={{ padding: "10px 10px", color: c.pending > 0 ? C.blue : C.slate, fontWeight: 600, fontSize: 13 }}>{c.pending > 0 ? fmt$(c.pending) : "✓"}</td>
+                <td style={{ padding: "10px 10px", fontSize: 12, color: C.slateLight }}>{j.rep}</td>
+                <td style={{ padding: "10px 10px" }}><HealthBadge h={c.profitHealth} /></td>
+              </tr>
+            ); })}
+          </tbody>
+        </table>
+        {!filtered.length && <div style={{ textAlign: "center", color: C.slate, padding: 40 }}>No jobs yet. Hit "+ New Job" to get started.</div>}
+      </div>
+    </div>
+  );
+}
+
+// ─── PIPELINE VIEW ───────────────────────────────────────────────
+function PipelineView({ jobs, settings, onJobClick }) {
+  const visible = STAGES.filter(s => s.id !== "closed_lost");
+  return (
+    <div style={{ overflowX: "auto", paddingBottom: 8 }}>
+      <div style={{ display: "flex", gap: 10, minWidth: visible.length * 210 }}>
+        {visible.map(stage => {
+          const cards = jobs.filter(j => j.stage === stage.id);
+          const rev = cards.map(j => calcJob(j, settings)).reduce((s, c) => s + c.revenue, 0);
+          const net = cards.map(j => calcJob(j, settings)).reduce((s, c) => s + c.netProfit, 0);
+          return (
+            <div key={stage.id} style={{ width: 200, flexShrink: 0 }}>
+              <div style={{ marginBottom: 8, padding: "8px 10px", background: stage.color + "18", borderRadius: 7, border: `1px solid ${stage.color}33` }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}><span style={{ fontSize: 11, fontWeight: 700, color: stage.color }}>{stage.label}</span><span style={{ background: stage.color + "33", color: stage.color, borderRadius: 10, padding: "1px 7px", fontSize: 11, fontWeight: 700 }}>{cards.length}</span></div>
+                {rev > 0 && <div style={{ fontSize: 10, color: stage.color, opacity: 0.8, marginTop: 2 }}>{fmt$(rev)} · net {fmt$(net)}</div>}
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {cards.map(j => { const c = calcJob(j, settings); return (
+                  <div key={j.id} onClick={() => onJobClick(j)} style={{ background: C.surface, border: `1px solid ${C.border}`, borderLeft: `3px solid ${stage.color}`, borderRadius: 8, padding: 11, cursor: "pointer" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}><div style={{ fontSize: 12, fontWeight: 600 }}>{j.name}</div><div style={{ width: 7, height: 7, borderRadius: "50%", background: pColor(j.priority), flexShrink: 0 }} /></div>
+                    <div style={{ fontSize: 11, color: C.slate, marginBottom: 4 }}>{j.jobType}</div>
+                    <div style={{ fontSize: 13, color: C.gold, fontWeight: 700 }}>{fmt$(c.revenue)}</div>
+                    <div style={{ fontSize: 11, color: c.netProfit >= 0 ? C.green : C.red, marginTop: 1 }}>Net {fmt$(c.netProfit)} ({fmtPct(c.netMargin)})</div>
+                    {c.pending > 0 && <div style={{ fontSize: 10, color: C.blue, marginTop: 2 }}>{fmt$(c.pending)} pending</div>}
+                    <div style={{ marginTop: 4 }}><HealthBadge h={c.profitHealth} /></div>
+                  </div>
+                ); })}
+                {!cards.length && <div style={{ color: C.slate, fontSize: 12, textAlign: "center", padding: "14px 0", border: `1px dashed ${C.border}`, borderRadius: 7 }}>Empty</div>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ─── AUTOMATIONS ─────────────────────────────────────────────────
+function AutomationsView() {
+  const [rules, setRules] = useState([
+    { id: "r1", trigger: "Job created", action: "Assign rep + send intro SMS", active: true, runs: 47 },
+    { id: "r2", trigger: "Stage → Inspection", action: "24h inspection reminder to client", active: true, runs: 31 },
+    { id: "r3", trigger: "Stage → Estimate Sent", action: "3-day follow-up reminder for rep", active: true, runs: 28 },
+    { id: "r4", trigger: "Stage → Adjuster Meeting", action: "Email adjuster contact sheet to rep", active: true, runs: 18 },
+    { id: "r5", trigger: "Stage → Claim Approved", action: "Create production job order + notify PM", active: true, runs: 12 },
+    { id: "r6", trigger: "Stage → Supplement", action: "Flag for senior rep + notify owner", active: true, runs: 9 },
+    { id: "r7", trigger: "Stage → Completed", action: "Generate collection follow-up task", active: true, runs: 14 },
+    { id: "r8", trigger: "Stage → Closed / Won", action: "Send Google review SMS + close financials", active: true, runs: 9 },
+    { id: "r9", trigger: "Net margin < 10%", action: "Flag job for owner review + alert", active: true, runs: 4 },
+    { id: "r10", trigger: "Job value > $50,000", action: "Notify owner + assign senior rep", active: true, runs: 3 },
+    { id: "r11", trigger: "Pending collection > 30 days", action: "Escalate to owner + send collection sequence", active: false, runs: 5 },
+    { id: "r12", trigger: "Estimate sent > 3 days no response", action: "Auto follow-up email from rep", active: true, runs: 22 },
+  ]);
+  const toggle = id => setRules(r => r.map(x => x.id === id ? { ...x, active: !x.active } : x));
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14 }}>
+        {[{ l: "Active Rules", v: rules.filter(r => r.active).length, c: C.green }, { l: "Total Runs (30d)", v: rules.reduce((s, r) => s + r.runs, 0), c: C.gold }, { l: "Hours Saved Est.", v: "~" + Math.round(rules.reduce((s, r) => s + r.runs, 0) * 0.4) + "h", c: C.blue }].map(s => (
+          <div key={s.l} style={{ ...S.card, borderTop: `3px solid ${s.c}` }}><div style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.07em" }}>{s.l}</div><div style={{ fontSize: 26, fontWeight: 800, color: s.c, marginTop: 4 }}>{s.v}</div></div>
+        ))}
+      </div>
+      <div style={S.card}>
+        <div style={{ fontWeight: 600, marginBottom: 14 }}>Pipeline + Financial Automation Rules</div>
+        {rules.map(rule => (
+          <div key={rule.id} style={{ display: "flex", alignItems: "center", gap: 14, padding: "12px 0", borderBottom: `1px solid ${C.border}` }}>
+            <div onClick={() => toggle(rule.id)} style={{ width: 38, height: 22, borderRadius: 11, background: rule.active ? C.green : C.surfaceHigh, border: `1px solid ${rule.active ? C.green : C.border}`, position: "relative", cursor: "pointer", transition: "all .2s", flexShrink: 0 }}>
+              <div style={{ position: "absolute", top: 3, left: rule.active ? 18 : 3, width: 14, height: 14, borderRadius: "50%", background: "#fff", transition: "left .2s" }} />
+            </div>
+            <div style={{ flex: 1 }}>
+              <span style={{ fontSize: 11, color: C.gold, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>WHEN </span>
+              <span style={{ fontSize: 13 }}>{rule.trigger}</span>
+              <span style={{ fontSize: 11, color: C.blue, fontWeight: 600, margin: "0 8px" }}> → THEN </span>
+              <span style={{ fontSize: 13, color: C.slateLight }}>{rule.action}</span>
+            </div>
+            <span style={S.badge(rule.active ? C.green : C.slate)}>{rule.active ? "Active" : "Paused"}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── REPORTS ─────────────────────────────────────────────────────
+function ReportsView({ jobs, settings }) {
+  const calcs = jobs.map(j => ({ j, c: calcJob(j, settings) }));
+  const byType = [...new Set(jobs.map(j => j.jobType))].map(t => {
+    const tc = calcs.filter(({ j }) => j.jobType === t);
+    return { type: t, count: tc.length, rev: tc.reduce((s, { c }) => s + c.revenue, 0), net: tc.reduce((s, { c }) => s + c.netProfit, 0), tax: tc.reduce((s, { c }) => s + c.totalTax, 0), margin: tc.length ? tc.reduce((s, { c }) => s + c.netMargin, 0) / tc.length : 0 };
+  }).sort((a, b) => b.rev - a.rev);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 14 }}>
+        {[{ l: "Total Tax Liability", v: fmt$(calcs.reduce((s, { c }) => s + c.totalTax, 0)), c: "#F59E0B", sub: "All active jobs" }, { l: "Avg Net Margin", v: fmtPct(calcs.length ? calcs.reduce((s, { c }) => s + c.netMargin, 0) / calcs.length : 0), c: C.cyan, sub: "Across all jobs" }, { l: "Total Commissions", v: fmt$(calcs.reduce((s, { c }) => s + c.commissionAmt, 0)), c: C.blue, sub: "Rep payouts" }, { l: "Total PM Splits", v: fmt$(calcs.reduce((s, { c }) => s + c.pmAmt, 0)), c: C.purple, sub: "PM payouts" }].map(s => (
+          <div key={s.l} style={{ ...S.card, borderTop: `3px solid ${s.c}` }}><div style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.07em" }}>{s.l}</div><div style={{ fontSize: 22, fontWeight: 800, color: s.c, marginTop: 4 }}>{s.v}</div><div style={{ fontSize: 11, color: C.slate, marginTop: 3 }}>{s.sub}</div></div>
+        ))}
+      </div>
+      <div style={S.card}>
+        <div style={{ fontWeight: 600, marginBottom: 14 }}>Job Type Financial Breakdown</div>
+        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <thead><tr style={{ borderBottom: `1px solid ${C.border}` }}>{["Job Type", "Count", "Total Revenue", "Net Profit", "Avg Net Margin", "Tax Liability"].map(h => <th key={h} style={{ fontSize: 10, color: C.slate, textTransform: "uppercase", letterSpacing: "0.06em", textAlign: "left", padding: "7px 10px", fontWeight: 500 }}>{h}</th>)}</tr></thead>
+          <tbody>
+            {byType.map(t => (
+              <tr key={t.type} style={{ borderBottom: `1px solid ${C.border}15` }}>
+                <td style={{ padding: "10px 10px", fontSize: 13 }}>{t.type}</td>
+                <td style={{ padding: "10px 10px", color: C.slateLight }}>{t.count}</td>
+                <td style={{ padding: "10px 10px", color: C.gold, fontWeight: 700 }}>{fmt$(t.rev)}</td>
+                <td style={{ padding: "10px 10px", color: t.net >= 0 ? C.green : C.red, fontWeight: 700 }}>{fmt$(t.net)}</td>
+                <td style={{ padding: "10px 10px" }}><span style={{ color: t.margin >= 20 ? C.green : t.margin >= 10 ? C.gold : C.red, fontWeight: 700 }}>{fmtPct(t.margin)}</span></td>
+                <td style={{ padding: "10px 10px", color: "#F59E0B", fontWeight: 600 }}>{fmt$(t.tax)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ─── ROOT ────────────────────────────────────────────────────────
+const VIEWS = ["Dashboard", "Pipeline", "Jobs", "Automations", "Reports"];
+const ICONS = { Dashboard: "▦", Pipeline: "⋮⋮", Jobs: "☰", Automations: "⚡", Reports: "◈" };
+
+function App() {
+  const [view, setView] = useState("Dashboard");
+  const [jobs, setJobs] = useState([]);
+  const [jobTypes, setJobTypes] = useState(DEFAULT_JOB_TYPES);
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [selected, setSelected] = useState(null);
+  const [agentData, setAgentData] = useState(null);
+  const [showAdd, setShowAdd] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [syncStatus, setSyncStatus] = useState("loading");
+
+  // ── Load from Supabase on mount ──
+  useEffect(() => {
+    const load = async () => {
+      setSyncStatus("loading");
+      try {
+        const [jobRows, settingRows] = await Promise.all([
+          supa.get("jobs", "?order=created_at.desc"),
+          supa.get("settings", "?id=eq.company"),
+        ]);
+        if (Array.isArray(jobRows)) {
+          const mapped = jobRows.map(rowToJob);
+          setJobs(mapped);
+          const extraTypes = [...new Set(mapped.map(j => j.jobType).filter(Boolean))];
+          setJobTypes(prev => [...new Set([...prev, ...extraTypes])]);
+        }
+        if (Array.isArray(settingRows) && settingRows.length > 0) {
+          setSettings(rowToSettings(settingRows[0]));
+        }
+        setSyncStatus("synced");
+      } catch {
+        setSyncStatus("error");
+      }
+    };
+    load();
+  }, []);
+
+  // ── Save job to Supabase ──
+  const saveJob = async (job) => {
+    setSyncStatus("syncing");
+    const ok = await supa.upsert("jobs", jobToRow(job));
+    setSyncStatus(ok ? "synced" : "error");
+  };
+
+  // ── Save settings to Supabase ──
+  const saveSettings = async (s) => {
+    setSyncStatus("syncing");
+    const ok = await supa.upsert("settings", settingsToRow(s));
+    setSyncStatus(ok ? "synced" : "error");
+  };
+
+  const updateJob = async (updated) => {
+    setJobs(js => js.map(j => j.id === updated.id ? updated : j));
+    if (updated.jobType && !jobTypes.includes(updated.jobType)) setJobTypes(jt => [...jt, updated.jobType]);
+    await saveJob(updated);
+  };
+
+  const addJob = async (j) => {
+    setJobs(js => [j, ...js]);
+    if (j.jobType && !jobTypes.includes(j.jobType)) setJobTypes(jt => [...jt, j.jobType]);
+    await saveJob(j);
+  };
+
+  const handleSaveSettings = async (s) => {
+    setSettings(s);
+    await saveSettings(s);
+  };
+
+  return (
+    <div style={{ fontFamily: "'Inter',system-ui,sans-serif", background: C.bg, color: C.white, minHeight: "100vh", display: "flex", flexDirection: "column" }}>
+      {/* TOP BAR */}
+      <div style={{ background: C.surface, borderBottom: `1px solid ${C.border}`, padding: "0 20px", height: 50, display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ width: 28, height: 28, borderRadius: 6, background: C.gold, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, color: "#111", fontSize: 12 }}>SG</div>
+          <span style={{ fontWeight: 800, fontSize: 16, letterSpacing: "-0.4px" }}>SG<span style={{ color: C.gold }}>Plus</span><span style={{ fontSize: 11, color: C.slate, fontWeight: 400, marginLeft: 8 }}>Internal CRM</span></span>
+          <SyncDot status={syncStatus} />
+        </div>
+        <div style={{ display: "flex", gap: 2 }}>
+          {VIEWS.map(v => (
+            <button key={v} onClick={() => setView(v)} style={{ background: view === v ? C.surfaceHigh : "transparent", color: view === v ? C.gold : C.slate, border: `1px solid ${view === v ? C.border : "transparent"}`, borderRadius: 6, padding: "5px 13px", fontSize: 13, fontWeight: view === v ? 600 : 400, cursor: "pointer", display: "flex", alignItems: "center", gap: 5 }}>
+              <span style={{ fontSize: 11 }}>{ICONS[v]}</span>{v}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <button onClick={() => setShowSettings(true)} style={{ ...S.btn("ghost"), padding: "5px 12px", fontSize: 12 }}>⚙️ Settings</button>
+          <button onClick={() => setShowAdd(true)} style={{ ...S.btn("primary"), padding: "6px 14px" }}>+ New Job</button>
+        </div>
+      </div>
+
+      <Ticker jobs={jobs} settings={settings} />
+
+      <div style={{ flex: 1, overflow: "auto", padding: 20 }}>
+        <div style={{ marginBottom: 16 }}>
+          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700, letterSpacing: "-0.3px" }}>{view}</h1>
+          <div style={{ color: C.slate, fontSize: 12, marginTop: 2 }}>SG Plus · Insurance & General Contracting · {jobs.length} jobs loaded</div>
+        </div>
+        {syncStatus === "loading" && <div style={{ textAlign: "center", color: C.slate, padding: 60, fontSize: 14 }}>Loading from Supabase...</div>}
+        {syncStatus !== "loading" && (
+          <>
+            {view === "Dashboard"   && <DashboardView   jobs={jobs} settings={settings} onJobClick={setSelected} />}
+            {view === "Pipeline"    && <PipelineView    jobs={jobs} settings={settings} onJobClick={setSelected} />}
+            {view === "Jobs"        && <JobsView        jobs={jobs} settings={settings} onJobClick={setSelected} onAdd={() => setShowAdd(true)} />}
+            {view === "Automations" && <AutomationsView />}
+            {view === "Reports"     && <ReportsView     jobs={jobs} settings={settings} />}
+          </>
+        )}
+      </div>
+
+      {selected && <JobModal job={selected} jobTypes={jobTypes} settings={settings} saving={syncStatus === "syncing"} onClose={() => setSelected(null)} onSave={async u => { await updateJob(u); setSelected(u); }} onAgent={calc => { setAgentData({ job: selected, calc }); setSelected(null); }} />}
+      {agentData && <AIAgent job={agentData.job} calc={agentData.calc} onClose={() => setAgentData(null)} />}
+      {showAdd && <AddJobModal onAdd={addJob} onClose={() => setShowAdd(false)} jobTypes={jobTypes} settings={settings} saving={syncStatus === "syncing"} />}
+      {showSettings && <SettingsModal settings={settings} onSave={handleSaveSettings} onClose={() => setShowSettings(false)} saving={syncStatus === "syncing"} />}
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+  </script>
+</body>
+</html>
